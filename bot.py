@@ -37,11 +37,13 @@ WORDS = load_words()
 
 # --- FSM States ---
 class GameStates(StatesGroup):
+    choosing_category = State()
     choosing_players = State()
+    choosing_spies = State()
     showing_roles = State()
     game_running = State()
-    voting_process = State()  # Состояние передачи телефона при голосовании
-    player_voting = State()   # Состояние выбора шпиона конкретным игроком
+    voting_process = State()   # Состояние передачи телефона при голосовании
+    player_voting = State()    # Состояние выбора шпиона конкретным игроком
 
 # --- Handlers ---
 
@@ -90,7 +92,38 @@ async def back_to_start(callback: types.CallbackQuery, state: FSMContext):
     await callback.message.delete()
 
 @dp.callback_query(F.data == "start_game")
-async def start_game_selection(callback: types.CallbackQuery, state: FSMContext):
+async def start_game_category(callback: types.CallbackQuery, state: FSMContext):
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🌵 Brawl Stars", callback_data="cat_brawl")
+    builder.button(text="👑 Clash Royale", callback_data="cat_clash")
+    builder.button(text="🏠 Из жизни", callback_data="cat_life")
+    builder.button(text="➡️ Другое", callback_data="cat_other")
+    builder.adjust(1)
+    
+    await callback.message.edit_text(
+        "Выберите категорию слов:",
+        reply_markup=builder.as_markup()
+    )
+    await state.set_state(GameStates.choosing_category)
+
+@dp.callback_query(F.data == "cat_other")
+async def other_categories(callback: types.CallbackQuery):
+    builder = InlineKeyboardBuilder()
+    builder.button(text="⚽ Футболисты", callback_data="cat_football")
+    builder.button(text="🏀 Баскетболисты", callback_data="cat_basketball")
+    builder.button(text="🔙 Назад", callback_data="start_game")
+    builder.adjust(1)
+    
+    await callback.message.edit_text(
+        "Другие категории:",
+        reply_markup=builder.as_markup()
+    )
+
+@dp.callback_query(F.data.startswith("cat_"))
+async def category_selected(callback: types.CallbackQuery, state: FSMContext):
+    category = callback.data
+    await state.update_data(category=category)
+    
     builder = InlineKeyboardBuilder()
     for i in range(3, 11):
         builder.button(text=str(i), callback_data=f"players_{i}")
@@ -102,28 +135,67 @@ async def start_game_selection(callback: types.CallbackQuery, state: FSMContext)
     )
     await state.set_state(GameStates.choosing_players)
 
-@dp.callback_query(F.data.startswith("players_"))
-async def set_players(callback: types.CallbackQuery, state: FSMContext):
+@dp.callback_query(F.data.startswith("players_"), GameStates.choosing_players)
+async def players_selected(callback: types.CallbackQuery, state: FSMContext):
     num_players = int(callback.data.split("_")[1])
+    await state.update_data(total_players=num_players)
     
-    # Загружаем свежий список слов перед началом каждой игры
-    words = load_words()
-    word = random.choice(words)
-    spy_index = random.randint(0, num_players - 1)
-    
-    roles = ["citizen"] * num_players
-    roles[spy_index] = "spy"
-    
-    await state.update_data(
-        total_players=num_players,
-        current_player_index=0,
-        roles=roles,
-        word=word
-    )
+    builder = InlineKeyboardBuilder()
+    # Максимум шпионов: не более трети игроков, чтобы игра имела смысл
+    max_spies = max(1, num_players // 3)
+    for i in range(1, max_spies + 1):
+        builder.button(text=str(i), callback_data=f"spies_{i}")
+    builder.adjust(3)
     
     await callback.message.edit_text(
-        f"Игра на {num_players} игроков готова!\nПередайте телефон Игроку 1.",
-        reply_markup=get_show_role_keyboard()
+        f"Выбрано игроков: {num_players}\nСколько будет шпионов?",
+        reply_markup=builder.as_markup()
+    )
+    await state.set_state(GameStates.choosing_spies)
+
+@dp.callback_query(F.data.startswith("spies_"), GameStates.choosing_spies)
+async def spies_selected(callback: types.CallbackQuery, state: FSMContext):
+    num_spies = int(callback.data.split("_")[1])
+    data = await state.get_data()
+    num_players = data['total_players']
+    category = data['category']
+    
+    # Загрузка слов
+    file_map = {
+        "cat_brawl": "cat_brawl.txt",
+        "cat_clash": "cat_clash.txt",
+        "cat_life": "words.txt",
+        "cat_football": "cat_football.txt",
+        "cat_basketball": "cat_basketball.txt"
+    }
+    
+    filename = file_map.get(category, "words.txt")
+    try:
+        with open(filename, "r", encoding="utf-8") as f:
+            words = [line.strip() for line in f if line.strip()]
+    except Exception as e:
+        await callback.answer(f"Ошибка загрузки слов: {e}")
+        words = ["Ошибка"]
+
+    word = random.choice(words)
+    
+    # Распределение ролей
+    roles = ["citizen"] * (num_players - num_spies) + ["spy"] * num_spies
+    random.shuffle(roles)
+    
+    await state.update_data(
+        num_spies=num_spies,
+        roles=roles,
+        word=word,
+        current_player_index=0
+    )
+    
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Показать роль", callback_data="show_role")
+    
+    await callback.message.edit_text(
+        f"Игра настроена!\nИгроков: {num_players}\nШпионов: {num_spies}\n\nПередайте телефон Игроку 1.",
+        reply_markup=builder.as_markup()
     )
     await state.set_state(GameStates.showing_roles)
 
@@ -217,11 +289,14 @@ async def end_game(callback: types.CallbackQuery, state: FSMContext):
 
     word = data.get('word', 'Неизвестно')
     roles = data.get('roles', [])
-    spy_num = roles.index("spy") + 1 if "spy" in roles else "?"
+    
+    # Находим номера всех шпионов
+    spy_nums = [i + 1 for i, role in enumerate(roles) if role == "spy"]
+    spy_text = ", ".join(map(str, spy_nums))
     
     await callback.message.edit_text(
         f"Игра завершена досрочно.\n"
-        f"Шпионом был Игрок {spy_num}.\n"
+        f"Шпионами были Игроки: {spy_text}.\n"
         f"Загаданное слово: **{word}**",
         parse_mode="Markdown",
         reply_markup=None
@@ -310,6 +385,10 @@ async def check_voting_results(message: types.Message, state: FSMContext, votes:
     target_idx = most_voted - 1
     is_spy = roles[target_idx] == "spy"
     
+    # Находим номера всех шпионов для вывода в конце
+    spy_nums = [i + 1 for i, role in enumerate(roles) if role == "spy"]
+    spy_text = ", ".join(map(str, spy_nums))
+    
     result_text = "📊 **Результаты голосования:**\n\n"
     for i, v in enumerate(votes):
         result_text += f"Игрок {i+1} ➔ Игрок {v}\n"
@@ -317,7 +396,9 @@ async def check_voting_results(message: types.Message, state: FSMContext, votes:
     if not is_tie:
         result_text += f"\n👥 Большинство проголосовало против Игрока {most_voted}.\n"
         if is_spy:
-            result_text += f"\n🎉 **ПОБЕДА ЖИТЕЛЕЙ!**\nИгрок {most_voted} действительно был шпионом!\nЗагаданное слово: **{word}**"
+            result_text += f"\n🎉 **ПОБЕДА ЖИТЕЛЕЙ!**\nИгрок {most_voted} действительно был шпионом!\n"
+            result_text += f"Все шпионы: {spy_text}\n"
+            result_text += f"Загаданное слово: **{word}**"
             await message.edit_text(result_text, parse_mode="Markdown")
             
             builder = InlineKeyboardBuilder()
@@ -326,8 +407,8 @@ async def check_voting_results(message: types.Message, state: FSMContext, votes:
             await state.clear()
         else:
             result_text += f"\n💀 **ПОБЕДА ШПИОНА!**\nИгрок {most_voted} — обычный житель.\n"
-            spy_num = roles.index("spy") + 1
-            result_text += f"Настоящим шпионом был Игрок {spy_num}!\nЗагаданное слово: **{word}**"
+            result_text += f"Настоящими шпионами были Игроки: {spy_text}!\n"
+            result_text += f"Загаданное слово: **{word}**"
             await message.edit_text(result_text, parse_mode="Markdown")
             
             builder = InlineKeyboardBuilder()
