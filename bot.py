@@ -29,7 +29,7 @@ dp = Dispatcher()
 def load_words():
     words_file = "words.txt"
     if os.path.exists(words_file):
-        with open(words_file, "r", encoding="utf-8") as f:
+        with open(words_file, "r", encoding="utf-8-sig") as f:
             return [line.strip() for line in f if line.strip()]
     return ["Школа", "Больница", "Цирк", "Завод"] # Резервный список
 
@@ -171,7 +171,7 @@ async def spies_selected(callback: types.CallbackQuery, state: FSMContext):
     
     filename = file_map.get(category, "words.txt")
     try:
-        with open(filename, "r", encoding="utf-8") as f:
+        with open(filename, "r", encoding="utf-8-sig") as f:
             words = [line.strip() for line in f if line.strip()]
     except Exception as e:
         await callback.answer(f"Ошибка загрузки слов: {e}")
